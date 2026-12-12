@@ -367,17 +367,25 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       throw 'itch: ما لكيت ملفات (انرفعت الصفحة للفحص)';
     }
     final out = <String, Uint8List>{};
-    for (final u in ups) {
+    final diag = StringBuffer('csrf=${csrf.isNotEmpty} key=$key uploads=${ups.length}\n');
+    var list = ups.where((u) => match.isEmpty || u.group(2)!.toLowerCase().contains(match.toLowerCase())).toList();
+    if (list.isEmpty) list = ups;
+    for (final u in list) {
       final id = u.group(1)!, name = u.group(2)!;
-      if (match.isNotEmpty && !name.toLowerCase().contains(match.toLowerCase())) continue;
       final pr = await http.post(Uri.parse('$page/file/$id?source=game_download&key=$key'),
-          headers: {...ua, 'Cookie': cookies(), 'X-Requested-With': 'XMLHttpRequest'}, body: {'csrf_token': csrf});
+          headers: {...ua, 'Cookie': cookies(), 'X-Requested-With': 'XMLHttpRequest', 'Referer': dlUrl.toString()}, body: {'csrf_token': csrf});
+      diag.writeln('upload $id "$name" -> ${pr.statusCode} ${pr.body.length > 300 ? pr.body.substring(0, 300) : pr.body}');
       if (pr.statusCode >= 400) continue;
-      final link = (jsonDecode(pr.body) as Map)['url'];
+      String? link;
+      try {
+        link = (jsonDecode(pr.body) as Map)['url']?.toString();
+      } catch (_) {}
       if (link == null) continue;
-      final f = await http.get(Uri.parse('$link'), headers: ua);
-      if (f.statusCode < 400) out[name] = f.bodyBytes;
+      final f = await http.get(Uri.parse(link), headers: ua);
+      diag.writeln('  file -> ${f.statusCode} ${f.bodyBytes.length} bytes');
+      if (f.statusCode < 400 && f.bodyBytes.length < 90 * 1024 * 1024) out[name] = f.bodyBytes;
     }
+    if (out.isEmpty) await saveDebug('${dbg}_files', '$diag\n----PAGE----\n${r.body}');
     return out;
   }
 
