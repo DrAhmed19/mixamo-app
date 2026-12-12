@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'api.dart';
+import 'catalog.dart';
 import 'theme.dart';
 import 'update.dart';
 
@@ -56,6 +57,7 @@ class Home extends StatefulWidget {
 
 class _HomeState extends State<Home> with WidgetsBindingObserver {
   int tab = 0;
+  final catKey = GlobalKey<CatalogPageState>();
   late final WebViewController web;
   SharedPreferences? prefs;
   String token = '';
@@ -407,7 +409,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       }
 
       for (final it in queue) {
-        if (it['status'] != 'pending') continue;
+        if (it['status'] != 'pending' || it['method'] == 'manual') continue;
         final dbg = 'item${it['id']}';
         setState(() {
           it['status'] = 'working';
@@ -422,7 +424,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           } else {
             final ua = {'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36'};
             var r = await http.get(Uri.parse(url), headers: ua);
-            if ((r.headers['content-type'] ?? '').contains('text/html')) {
+            if ((r.headers['content-type'] ?? '').contains('text/html') && url.contains('opengameart.org')) {
+              final zips = RegExp(r'https://opengameart\.org/sites/default/files/[^"\s]+\.zip').allMatches(r.body).map((m) => m.group(0)!).toSet();
+              if (zips.isEmpty) throw 'ما لكيت ملفات zip';
+              for (final z in zips) {
+                final zr = await http.get(Uri.parse(z), headers: ua);
+                if (zr.statusCode < 400) got[Uri.decodeComponent(Uri.parse(z).pathSegments.last)] = zr.bodyBytes;
+              }
+              r = http.Response('', 200);
+              url = '';
+            } else if ((r.headers['content-type'] ?? '').contains('text/html')) {
               final m = RegExp(r'''href=["']([^"']+\.(?:zip|glb|fbx|ogg|wav|mp3|png|ttf)(?:\?[^"']*)?)["']''', caseSensitive: false).firstMatch(r.body);
               if (m == null) {
                 await saveDebug(dbg, r.body);
@@ -432,18 +443,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               r = await http.get(Uri.parse(url), headers: ua);
             }
             if (r.statusCode >= 400) throw 'HTTP ${r.statusCode}';
+            if (url.isNotEmpty) {
             var fname = Uri.decodeComponent(Uri.parse(url).pathSegments.last);
             if (fname.isEmpty) fname = 'file.bin';
             got[fname] = r.bodyBytes;
+            }
           }
           for (final f in got.entries) {
-            if (f.value.length > 90 * 1024 * 1024) throw 'الملف أكبر من 90MB';
-            await gh.put('_inbox/${it['dest']}/${f.key}', f.value, 'inbox: ${f.key}');
+            await gh.putStream('${it['dest']}', f.key, Stream.value(f.value));
             setState(() => qLog.insert(0, '✅ ${f.key}'));
           }
           it['status'] = 'done';
           it.remove('error');
-          it['file'] = '_inbox/${it['dest']}/';
+          it['file'] = 'inbox:${it['dest']}/';
         } catch (e) {
           it['status'] = 'failed';
           it['error'] = '$e';
@@ -461,7 +473,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   // ---------- UI ----------
   @override
   Widget build(BuildContext context) {
-    final pages = [loginPage(), searchPage(), queuePage(), settingsPage()];
+    final pages = [CatalogPage(key: catKey, gh: () => gh, onQueued: () => runQueue()), loginPage(), searchPage(), queuePage(), settingsPage()];
     return Scaffold(
       body: SafeArea(
         child: Column(children: [
@@ -474,6 +486,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         height: 70,
         onDestinationSelected: (i) => setState(() => tab = i),
         destinations: const [
+          NavigationDestination(icon: Icon(Icons.grid_view_outlined), selectedIcon: Icon(Icons.grid_view_rounded), label: 'المكتبات'),
           NavigationDestination(icon: Icon(Icons.person_outline_rounded), selectedIcon: Icon(Icons.person_rounded), label: 'الحساب'),
           NavigationDestination(icon: Icon(Icons.motion_photos_on_outlined), selectedIcon: Icon(Icons.motion_photos_on_rounded), label: 'الحركات'),
           NavigationDestination(icon: Icon(Icons.inbox_outlined), selectedIcon: Icon(Icons.inbox_rounded), label: 'الطلبات'),
@@ -520,7 +533,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 label: charName.isEmpty ? 'سجّلت دخول ← ابدأ' : 'متصل كـ $charName ← الحركات',
                 icon: Icons.check_circle_rounded,
                 onTap: () async {
-                  if (charName.isNotEmpty || await grabToken()) setState(() => tab = 1);
+                  if (charName.isNotEmpty || await grabToken()) setState(() => tab = 2);
                 },
               ),
             ),
@@ -681,8 +694,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ),
       ...queue.map<Widget>((it) {
         final st = '${it['status']}';
-        final col = st == 'done' || st == 'moved' ? C.green : st == 'failed' ? C.red : st == 'working' ? C.cyan : C.amber;
-        final label = {'done': 'نزل', 'moved': 'بالمكتبة', 'failed': 'فشل', 'working': 'يشتغل', 'pending': 'بالانتظار'}[st] ?? st;
+        final col = st == 'done' || st == 'moved' || st == 'uploaded' ? C.green : st == 'failed' ? C.red : st == 'working' ? C.cyan : C.amber;
+        final label = {'uploaded': 'انرفع', 'done': 'نزل', 'moved': 'بالمكتبة', 'failed': 'فشل', 'working': 'يشتغل', 'pending': 'بالانتظار'}[st] ?? st;
         return GlassCard(
           padding: const EdgeInsets.all(14),
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
