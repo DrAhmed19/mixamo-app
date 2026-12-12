@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'package:file_picker/file_picker.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'api.dart';
@@ -98,13 +98,12 @@ class CatalogPageState extends State<CatalogPage> {
   }
 
   Future<void> uploadManual(Map it) async {
-    final res = await FilePicker.platform.pickFiles(withReadStream: true);
-    if (res == null || res.files.isEmpty) return;
-    final f = res.files.first;
-    final total = f.size;
+    final f = await openFile();
+    if (f == null) return;
+    final total = await f.length();
     setState(() => uploading['${it['id']}'] = 0);
     try {
-      final parts = await widget.gh().putStream(it['dest'] ?? it['id'], f.name, f.readStream!, onProgress: (s) {
+      final parts = await widget.gh().putStream(it['dest'] ?? it['id'], f.name, f.openRead(), onProgress: (s) {
         setState(() => uploading['${it['id']}'] = total > 0 ? s / total : 0);
       });
       await addToQueue(it, status: 'uploaded', file: '${it['dest'] ?? it['id']}/${f.name} ($parts)');
