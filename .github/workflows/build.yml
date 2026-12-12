@@ -37,6 +37,10 @@ jobs:
             </application>'''
           s=s.replace('</application>',prov,1)
           open(p,'w').write(s)
+          g='android/app/build.gradle.kts'; t=open(g).read()
+          t=t.replace('compileOptions {','compileOptions {\n        isCoreLibraryDesugaringEnabled = true',1)
+          t+='\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
+          open(g,'w').write(t)
           import os
           os.makedirs('android/app/src/main/res/xml',exist_ok=True)
           open('android/app/src/main/res/xml/filepaths.xml','w').write('<?xml version="1.0" encoding="utf-8"?>\n<paths xmlns:android="http://schemas.android.com/apk/res/android">\n  <files-path name="internal_apk_storage" path="ota_update/"/>\n  <external-path name="external" path="."/>\n  <cache-path name="cache" path="."/>\n</paths>\n')
