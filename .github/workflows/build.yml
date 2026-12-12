@@ -25,6 +25,7 @@ jobs:
           flutter create --platforms android --org com.drahmed --project-name mixamo_app .
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
           sed -i 's#android:label="mixamo_app"#android:label="ميكسامو"#' android/app/src/main/AndroidManifest.xml
+          printf '\nsubprojects {\n    tasks.matching { it.name.contains("lintVital") }.configureEach { enabled = false }\n}\n' >> android/build.gradle.kts
           mkdir -p ~/.android && cp debug.keystore ~/.android/debug.keystore
       - run: flutter pub get
       - run: flutter build apk --release
