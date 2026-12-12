@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:http/http.dart' as http;
 import 'api.dart';
 
 void main() => runApp(const App());
@@ -89,6 +90,7 @@ class _HomeState extends State<Home> {
         game.text = p.getString('game') ?? game.text;
         savePhone = p.getBool('savePhone') ?? true;
       });
+      Future.delayed(const Duration(seconds: 2), () => runQueue(auto: true));
     });
   }
 
@@ -292,7 +294,7 @@ class _HomeState extends State<Home> {
   // ---------- UI ----------
   @override
   Widget build(BuildContext context) {
-    final pages = [loginPage(), searchPage(), settingsPage()];
+    final pages = [loginPage(), searchPage(), queuePage(), settingsPage()];
     return Scaffold(
       appBar: AppBar(
         title: Text(charName.isEmpty ? 'ميكسامو' : 'ميكسامو • $charName'),
@@ -305,6 +307,7 @@ class _HomeState extends State<Home> {
         destinations: const [
           NavigationDestination(icon: Icon(Icons.login), label: 'الدخول'),
           NavigationDestination(icon: Icon(Icons.download), label: 'التنزيل'),
+          NavigationDestination(icon: Icon(Icons.inbox), label: 'الطلبات'),
           NavigationDestination(icon: Icon(Icons.settings), label: 'الإعدادات'),
         ],
       ),
@@ -405,6 +408,147 @@ class _HomeState extends State<Home> {
       ),
     ]);
   }
+
+  // ---------- queue: files Claude can't reach, downloaded from the phone ----------
+  List<dynamic> queue = [];
+  bool qBusy = false;
+  final List<String> qLog = [];
+
+  Future<void> runQueue({bool auto = false}) async {
+    if (!gh.ok || qBusy) return;
+    setState(() => qBusy = true);
+    try {
+      final q = await gh.read('_queue/queue.json');
+      if (q == null) {
+        setState(() => qBusy = false);
+        return;
+      }
+      final data = jsonDecode(q[0]);
+      String? sha = q[1];
+      queue = (data['items'] as List?) ?? [];
+      setState(() {});
+      for (final it in queue) {
+        if (it['status'] != 'pending') continue;
+        setState(() => qLog.insert(0, '⬇️ ${it['name'] ?? it['url']}'));
+        try {
+          var url = '${it['url']}';
+          if (url.contains('.itch.io/')) {
+            final got = await itchDownload(url, '${it['match'] ?? ''}');
+            for (final f in got.entries) {
+              if (f.value.length > 90 * 1024 * 1024) throw 'الملف أكبر من 90MB';
+              await gh.put('_inbox/${it['dest']}/${f.key}', f.value, 'inbox: ${f.key}');
+              setState(() => qLog.insert(0, '✅ ${f.key}'));
+            }
+            if (got.isEmpty) throw 'ما لكيت ملفات مجانية';
+            it['status'] = 'done';
+            it['file'] = '_inbox/${it['dest']}/';
+            sha = await gh.put('_queue/queue.json',
+                Uint8List.fromList(utf8.encode(const JsonEncoder.withIndent('  ').convert(data))), 'queue update', sha: sha);
+            setState(() {});
+            continue;
+          }
+          var r = await http.get(Uri.parse(url), headers: {'User-Agent': 'Mozilla/5.0 (Linux; Android 14) Chrome/131 Mobile'});
+          final ct = r.headers['content-type'] ?? '';
+          if (r.statusCode >= 400) throw 'HTTP ${r.statusCode}';
+          if (ct.contains('text/html')) {
+            // page: take the first downloadable file link in it
+            final m = RegExp(r'href="([^"]+\.(?:zip|glb|fbx|ogg|wav|mp3|png|ttf))"', caseSensitive: false).firstMatch(r.body);
+            if (m == null) throw 'الصفحة ما بيها ملف مباشر';
+            url = Uri.parse(url).resolve(m.group(1)!.replaceAll('&amp;', '&')).toString();
+            r = await http.get(Uri.parse(url), headers: {'User-Agent': 'Mozilla/5.0'});
+            if (r.statusCode >= 400) throw 'HTTP ${r.statusCode}';
+          }
+          final bytes = r.bodyBytes;
+          if (bytes.length > 90 * 1024 * 1024) throw 'الملف أكبر من 90MB';
+          var fname = Uri.decodeComponent(Uri.parse(url).pathSegments.last);
+          if (fname.isEmpty) fname = 'file.bin';
+          await gh.put('_inbox/${it['dest']}/$fname', Uint8List.fromList(bytes), 'inbox: $fname');
+          it['status'] = 'done';
+          it['file'] = '_inbox/${it['dest']}/$fname';
+          setState(() => qLog.insert(0, '✅ $fname'));
+        } catch (e) {
+          it['status'] = 'failed';
+          it['error'] = '$e';
+          setState(() => qLog.insert(0, '❌ ${it['name'] ?? ''}: $e'));
+        }
+        sha = await gh.put('_queue/queue.json',
+            Uint8List.fromList(utf8.encode(const JsonEncoder.withIndent('  ').convert(data))), 'queue update', sha: sha);
+        setState(() {});
+      }
+    } catch (e) {
+      if (!auto) toast('$e');
+    }
+    setState(() => qBusy = false);
+  }
+
+  /// itch.io free ("name your price") downloads: purchase page -> download page -> file links
+  Future<Map<String, Uint8List>> itchDownload(String page, String match) async {
+    page = page.replaceAll(RegExp(r'/+$'), '');
+    final ua = {'User-Agent': 'Mozilla/5.0 (Linux; Android 14) Chrome/131 Mobile'};
+    String cookies = '';
+    void keep(http.Response r) {
+      final c = r.headers['set-cookie'];
+      if (c != null) {
+        final parts = RegExp(r'(?:^|,\s*)([A-Za-z0-9_]+=[^;,]*)').allMatches(c).map((m) => m.group(1)!).where((x) => !x.startsWith('expires') && !x.startsWith('path') && !x.startsWith('domain'));
+        cookies = [cookies, ...parts].where((x) => x.isNotEmpty).join('; ');
+      }
+    }
+    var r = await http.get(Uri.parse('$page/purchase'), headers: ua);
+    keep(r);
+    final dl = RegExp(r'href="([^"]+/download/[^"]+)"').firstMatch(r.body)?.group(1);
+    if (dl == null) throw 'itch: ما لكيت رابط التنزيل المجاني';
+    r = await http.get(Uri.parse(dl.replaceAll('&amp;', '&')), headers: {...ua, 'Cookie': cookies});
+    keep(r);
+    final csrf = RegExp(r'name="csrf_token" value="([^"]+)"').firstMatch(r.body)?.group(1) ?? '';
+    final key = Uri.parse(dl).pathSegments.last;
+    final ups = RegExp(r'data-upload_id="(\d+)"[\s\S]*?class="upload_name"[\s\S]*?title="([^"]+)"').allMatches(r.body);
+    final out = <String, Uint8List>{};
+    for (final u in ups) {
+      final id = u.group(1)!, name = u.group(2)!;
+      if (match.isNotEmpty && !name.toLowerCase().contains(match.toLowerCase())) continue;
+      final pr = await http.post(Uri.parse('$page/file/$id?source=game_download&key=$key'),
+          headers: {...ua, 'Cookie': cookies, 'X-Requested-With': 'XMLHttpRequest'}, body: {'csrf_token': csrf});
+      if (pr.statusCode >= 400) continue;
+      final link = (jsonDecode(pr.body) as Map)['url'];
+      if (link == null) continue;
+      final f = await http.get(Uri.parse('$link'), headers: ua);
+      if (f.statusCode < 400) out[name] = f.bodyBytes;
+    }
+    return out;
+  }
+
+  Widget queuePage() => Column(children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: Text('ملفات Claude ما يكدر يوصلها من سيرفره، التطبيق ينزّلها من نتك ويرفعها للمستودع. تشتغل وحدها كل ما تفتح التطبيق.',
+              style: const TextStyle(fontSize: 13, color: Colors.white70)),
+        ),
+        FilledButton.icon(
+            onPressed: qBusy ? null : () => runQueue(),
+            icon: const Icon(Icons.sync),
+            label: Text(qBusy ? 'جاري التنزيل…' : 'نزّل الطلبات الآن')),
+        if (qBusy) const LinearProgressIndicator(),
+        Expanded(
+          child: ListView(
+              children: queue
+                  .map<Widget>((it) => ListTile(
+                        dense: true,
+                        leading: Icon(it['status'] == 'done'
+                            ? Icons.check_circle
+                            : it['status'] == 'failed'
+                                ? Icons.error
+                                : Icons.schedule),
+                        title: Text('${it['name'] ?? it['url']}'),
+                        subtitle: Text('${it['dest']}${it['error'] != null ? ' • ${it['error']}' : ''}'),
+                      ))
+                  .toList()),
+        ),
+        SizedBox(
+            height: 110,
+            child: Container(
+                color: Colors.black26,
+                child: ListView(padding: const EdgeInsets.all(8), children: qLog.map((e) => Text(e, style: const TextStyle(fontSize: 12))).toList()))),
+      ]);
 
   Widget settingsPage() => ListView(padding: const EdgeInsets.all(16), children: [
         const Text('الحفظ بـ GitHub (حتى Claude يوصل الملفات)', style: TextStyle(fontWeight: FontWeight.bold)),
