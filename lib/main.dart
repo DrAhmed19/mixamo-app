@@ -362,7 +362,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     r = await http.get(dlUrl, headers: {...ua, 'Cookie': cookies()});
     keep(r);
     final csrf = RegExp(r'''name=["']csrf_token["'] value=["']([^"']+)["']''').firstMatch(r.body)?.group(1) ?? '';
-    final key = dlUrl.pathSegments.last;
+    final rawDl = dl.replaceAll('&amp;', '&');
+    final key = Uri.decodeComponent(rawDl.substring(rawDl.indexOf('/download/') + 10).split('?').first);
     final ups = RegExp(r'data-upload_id="(\d+)"[\s\S]*?class="upload_name"[\s\S]*?title="([^"]+)"').allMatches(r.body).toList();
     if (ups.isEmpty) {
       await saveDebug('${dbg}_download', r.body);
@@ -374,7 +375,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (list.isEmpty) list = ups;
     for (final u in list) {
       final id = u.group(1)!, name = u.group(2)!;
-      final pr = await http.post(Uri.parse('$page/file/$id?source=game_download&key=$key'),
+      final pr = await http.post(Uri.parse('$page/file/$id?source=game_download&key=${Uri.encodeQueryComponent(key)}'),
           headers: {...ua, 'Cookie': cookies(), 'X-Requested-With': 'XMLHttpRequest', 'Referer': dlUrl.toString()}, body: {'csrf_token': csrf});
       diag.writeln('upload $id "$name" -> ${pr.statusCode} ${pr.body.length > 300 ? pr.body.substring(0, 300) : pr.body}');
       if (pr.statusCode >= 400) continue;
