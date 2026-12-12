@@ -36,7 +36,7 @@ pb = arm.pose.bones['mixamorig:RightHand']
 hand = arm.matrix_world @ pb.matrix
 loc, rot, _ = hand.decompose()
 hand_n = Matrix.Translation(loc) @ rot.to_matrix().to_4x4()
-o = args.get('off', [0, 0, 0]); r = args.get('rot', [0, 0, 0]); s = args.get('scale', 0.28)
+o = args.get('off', [0, 0, 0]); r = args.get('rot', [0, 0, 0]); s = args.get('scale', 0.24)
 off = Matrix.Translation(Vector(o)) @ Euler([math.radians(x) for x in r]).to_matrix().to_4x4() @ Matrix.Scale(s, 4)
 gun.parent = arm; gun.parent_type = 'BONE'; gun.parent_bone = 'mixamorig:RightHand'
 bpy.context.view_layer.update()
