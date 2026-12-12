@@ -77,6 +77,7 @@ class _HomeState extends State<Home> {
     super.initState();
     web = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setNavigationDelegate(NavigationDelegate(onPageFinished: (_) => grabToken(silent: true)))
       ..setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')
       ..loadRequest(Uri.parse('https://www.mixamo.com/'));
     SharedPreferences.getInstance().then((p) {
@@ -97,12 +98,27 @@ class _HomeState extends State<Home> {
 
   void toast(String s) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s)));
 
-  Future<bool> grabToken() async {
+  Future<void> shareToken() async {
+    if (!gh.ok || token.isEmpty) return;
+    try {
+      final old = await gh.read('auth/mixamo_token.json');
+      final b = Uint8List.fromList(utf8.encode(jsonEncode({
+        'token': token,
+        'character_id': charId,
+        'character_name': charName,
+        'saved_at': DateTime.now().toUtc().toIso8601String(),
+      })));
+      await gh.put('auth/mixamo_token.json', b, 'refresh session', sha: old?[1]);
+    } catch (_) {}
+  }
+
+  Future<bool> grabToken({bool silent = false}) async {
     try {
       final r = await web.runJavaScriptReturningResult("localStorage.getItem('access_token') || ''");
       var t = r.toString();
       if (t.startsWith('"')) t = jsonDecode(t) as String;
       if (t.isEmpty || t == 'null') {
+        if (silent) return false;
         toast('ما لكيت تسجيل دخول — سجّل دخول بميكسامو أول');
         return false;
       }
@@ -112,10 +128,11 @@ class _HomeState extends State<Home> {
         charId = c[0];
         charName = c[1];
       });
-      toast('تم ✅ الشخصية: $charName');
+      if (!silent) toast('تم ✅ الشخصية: $charName');
+      shareToken();
       return true;
     } catch (e) {
-      toast('$e');
+      if (!silent) toast('$e');
       return false;
     }
   }
