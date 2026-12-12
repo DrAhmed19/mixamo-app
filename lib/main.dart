@@ -324,11 +324,25 @@ class _HomeState extends State<Home> {
     }
 
     String cookies() => jar.entries.map((e) => '${e.key}=${e.value}').join('; ');
-    var r = await http.get(Uri.parse('$page/purchase'), headers: ua);
+    // 1) game page -> csrf token + cookies
+    var r = await http.get(Uri.parse(page), headers: ua);
     keep(r);
-    final dl = RegExp(r'''href=["']([^"']+/download/[^"']+)["']''').firstMatch(r.body)?.group(1);
-    if (dl == null) {
-      await saveDebug('${dbg}_purchase', r.body);
+    var csrf0 = RegExp(r'''name=["']csrf_token["'] value=["']([^"']+)["']''').firstMatch(r.body)?.group(1) ?? '';
+    // 2) ask itch for the free download link (what the "No thanks, just take me to the downloads" button does)
+    var dl = '';
+    final du = await http.post(Uri.parse('$page/download_url'),
+        headers: {...ua, 'Cookie': cookies(), 'X-Requested-With': 'XMLHttpRequest', 'Referer': '$page/purchase'}, body: {'csrf_token': csrf0});
+    keep(du);
+    try {
+      dl = '${(jsonDecode(du.body) as Map)['url'] ?? ''}';
+    } catch (_) {}
+    if (dl.isEmpty) {
+      r = await http.get(Uri.parse('$page/purchase'), headers: {...ua, 'Cookie': cookies()});
+      keep(r);
+      dl = RegExp(r'''href=["']([^"']+/download/[^"']+)["']''').firstMatch(r.body)?.group(1) ?? '';
+    }
+    if (dl.isEmpty) {
+      await saveDebug('${dbg}_downloadurl', 'STATUS ${du.statusCode}\n${du.body}\n\n----GAME PAGE----\n${r.body}');
       throw 'itch: ما لكيت رابط التنزيل المجاني (انرفعت الصفحة للفحص)';
     }
     final dlUrl = Uri.parse(page).resolve(dl.replaceAll('&amp;', '&'));
