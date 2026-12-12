@@ -1,4 +1,6 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:http/http.dart' as http;
 import 'package:webview_flutter/webview_flutter.dart';
 import 'api.dart';
@@ -69,9 +71,24 @@ class _BrowserPageState extends State<BrowserPage> {
       if (!name.contains('.')) name = '$name.zip';
       if ((res.headers['content-type'] ?? '').contains('text/html')) throw 'الموقع رجّع صفحة بدل ملف، جرّب مرة ثانية';
       final total = res.contentLength ?? 0;
-      await widget.gh().putStream('${widget.item['dest'] ?? widget.item['id']}', name, res.stream, onProgress: (s) {
-        setState(() => log[0] = '⬆️ $name  ${(s / 1048576).toStringAsFixed(1)}${total > 0 ? ' / ${(total / 1048576).toStringAsFixed(1)}' : ''} MB');
+      // 1) download fully to a temp file first (the link expires fast and the server closes idle connections)
+      final tmp = File('${(await getTemporaryDirectory()).path}/dl_${DateTime.now().millisecondsSinceEpoch}');
+      final sink = tmp.openWrite();
+      var got = 0;
+      await for (final c in res.stream) {
+        sink.add(c);
+        got += c.length;
+        setState(() => log[0] = '⬇️ $name  ${(got / 1048576).toStringAsFixed(1)}${total > 0 ? ' / ${(total / 1048576).toStringAsFixed(1)}' : ''} MB');
+      }
+      await sink.close();
+      // 2) upload from the file
+      final size = await tmp.length();
+      await widget.gh().putStream('${widget.item['dest'] ?? widget.item['id']}', name, tmp.openRead(), onProgress: (s) {
+        setState(() => log[0] = '⬆️ $name  ${(s / 1048576).toStringAsFixed(1)} / ${(size / 1048576).toStringAsFixed(1)} MB');
       });
+      try {
+        await tmp.delete();
+      } catch (_) {}
       uploaded++;
       setState(() => log.insert(0, '✅ $name انرفع لـ GitHub'));
       await widget.onDone(uploaded);
