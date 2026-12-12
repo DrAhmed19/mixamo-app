@@ -221,12 +221,25 @@ class _HomeState extends State<Home> {
         continue;
       }
       final n = (files.keys.where((k) => k.startsWith('$g/$cat/')).length + 1).toString().padLeft(3, '0');
-      final rel = characterMode ? '$g/character/${safe(charName)}.fbx' : '$g/$cat/${n}_${safe(a.name)}.fbx';
+      final rel = characterMode ? '$g/character/${safe(charName)}.fbx' : '$g/$cat/${n}_${safe(a.desc.isNotEmpty ? a.desc : a.name)}.fbx';
       try {
         say('⬇️ ${a.name}…');
-        final r = await mx.export(
-            animId: a.id, name: a.name, characterId: charId, skin: useSkin, wantInPlace: characterMode ? false : wantIp);
-        final bytes = r['bytes'] as Uint8List;
+        Map<String, dynamic> r = {};
+        Uint8List bytes = Uint8List(0);
+        for (var attempt = 0; attempt < 2; attempt++) {
+          try {
+            r = await mx.export(
+                animId: a.id, name: a.name, characterId: charId, skin: useSkin, wantInPlace: characterMode ? false : wantIp);
+            bytes = r['bytes'] as Uint8List;
+            final head = String.fromCharCodes(bytes.take(18));
+            if (head != 'Kaydara FBX Binary' || bytes.length < 10000) throw 'ملف تالف';
+            break;
+          } catch (e) {
+            if (attempt == 1 || '$e'.contains('انتهى')) rethrow;
+            say('🔁 إعادة: ${a.name}');
+            await Future.delayed(const Duration(seconds: 3));
+          }
+        }
         if (savePhone) {
           final f = await _localFile(rel);
           await f!.writeAsBytes(bytes);

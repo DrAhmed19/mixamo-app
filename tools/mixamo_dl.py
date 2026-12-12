@@ -83,10 +83,16 @@ def main():
         n = str(len([k for k in files if k.startswith(f'{g}/{c}/')]) + 1).zfill(3)
         rel = f'{g}/character/{safe(cname)}.fbx' if o.character else f'{g}/{c}/{n}_{safe(desc or name)}.fbx'
         want = False if o.character else (o.inplace == 'on' or (o.inplace == 'auto' and any(w in name.lower() for w in IP)))
-        try:
-            data, ip = m.export(aid, name, cid, skin, want)
-        except RuntimeError as e:
-            print('FAIL', name, e); continue
+        data = None
+        for attempt in range(2):
+            try:
+                data, ip = m.export(aid, name, cid, skin, want)
+                if not data.startswith(b'Kaydara FBX Binary') or len(data) < 10000:
+                    raise RuntimeError('invalid fbx')
+                break
+            except RuntimeError as e:
+                print('retry' if attempt == 0 else 'FAIL', name, e); data = None; time.sleep(3)
+        if data is None: continue
         path = os.path.join(o.lib, rel); os.makedirs(os.path.dirname(path), exist_ok=True)
         open(path, 'wb').write(data)
         files[rel] = {'key': key, 'name': name, 'mixamo_id': aid, 'character': cname, 'character_id': cid, 'skin': skin,
