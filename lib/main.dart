@@ -391,6 +391,43 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return out;
   }
 
+  /// Public Google Drive folder: list recursively (skipping Blend/OBJ/source folders) and upload each file.
+  Future<int> driveDownload(String url, String dest) async {
+    final ua = {'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36'};
+    final root = RegExp(r'folders/([A-Za-z0-9_-]+)').firstMatch(url)!.group(1)!;
+    const skip = ['blend', 'blends', 'obj', 'source', 'sources'];
+    final todo = <List<String>>[[root, '']];
+    var n = 0;
+    final errors = <String>[];
+    while (todo.isNotEmpty) {
+      final cur = todo.removeAt(0);
+      final r = await http.get(Uri.parse('https://drive.google.com/embeddedfolderview?id=${cur[0]}'), headers: ua);
+      if (r.statusCode >= 400) throw 'Drive ${r.statusCode}';
+      for (final m in RegExp(r'<a href="https://drive\.google\.com/(file/d|drive/folders)/([A-Za-z0-9_-]+)[^"]*"[\s\S]*?flip-entry-title">([^<]*)</div>').allMatches(r.body)) {
+        final kind = m.group(1)!, id = m.group(2)!;
+        final name = m.group(3)!.replaceAll('&amp;', '&').replaceAll('&#39;', "'").trim();
+        final path = cur[1].isEmpty ? name : '${cur[1]}/$name';
+        if (kind == 'drive/folders') {
+          if (!skip.contains(name.toLowerCase())) todo.add([id, path]);
+          continue;
+        }
+        if (name.toLowerCase().endsWith('.blend') || name.toLowerCase().endsWith('.obj') || name.toLowerCase().endsWith('.mtl')) continue;
+        setState(() => qLog.insert(0, '⬇️ $path'));
+        final f = await http.get(Uri.parse('https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t'), headers: ua);
+        if (f.statusCode >= 400 || (f.headers['content-type'] ?? '').contains('text/html')) {
+          errors.add(name);
+          continue;
+        }
+        final sub = path.contains('/') ? '/${path.substring(0, path.lastIndexOf('/'))}' : '';
+        await gh.putStream('$dest$sub', name, Stream.value(f.bodyBytes));
+        n++;
+        setState(() => qLog.insert(0, '✅ $path'));
+      }
+    }
+    if (n == 0) throw errors.isEmpty ? 'المجلد فارغ' : 'Drive رفض التنزيل (حاول بعدين)';
+    return n;
+  }
+
   Future<void> runQueue({bool auto = false}) async {
     if (!gh.ok || qBusy) return;
     setState(() => qBusy = true);
@@ -418,7 +455,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         try {
           var url = '${it['url']}';
           final got = <String, Uint8List>{};
-          if (url.contains('.itch.io/')) {
+          if (url.contains('drive.google.com/drive/folders/')) {
+            await driveDownload(url, '${it['dest']}');
+          } else if (url.contains('.itch.io/')) {
             got.addAll(await itchDownload(url, '${it['match'] ?? ''}', dbg));
             if (got.isEmpty) throw 'ما لكيت ملفات مجانية';
           } else {

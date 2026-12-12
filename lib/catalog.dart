@@ -98,15 +98,23 @@ class CatalogPageState extends State<CatalogPage> {
   }
 
   Future<void> uploadManual(Map it) async {
-    final f = await openFile();
-    if (f == null) return;
-    final total = await f.length();
+    final files = await openFiles();
+    if (files.isEmpty) return;
+    var total = 0;
+    for (final f in files) {
+      total += await f.length();
+    }
     setState(() => uploading['${it['id']}'] = 0);
     try {
-      final parts = await widget.gh().putStream(it['dest'] ?? it['id'], f.name, f.openRead(), onProgress: (s) {
-        setState(() => uploading['${it['id']}'] = total > 0 ? s / total : 0);
-      });
-      await addToQueue(it, status: 'uploaded', file: '${it['dest'] ?? it['id']}/${f.name} ($parts)');
+      var done = 0;
+      for (final f in files) {
+        final before = done;
+        await widget.gh().putStream(it['dest'] ?? it['id'], f.name, f.openRead(), onProgress: (s) {
+          setState(() => uploading['${it['id']}'] = total > 0 ? (before + s) / total : 0);
+        });
+        done += await f.length();
+      }
+      await addToQueue(it, status: 'uploaded', file: '${it['dest'] ?? it['id']}/ (${files.length} ملف)');
       toast('انرفع ✅ Claude يرتبه بالمكتبة');
     } catch (e) {
       toast('فشل الرفع: $e');
@@ -161,7 +169,7 @@ class CatalogPageState extends State<CatalogPage> {
                     uploadManual(it);
                   },
                   icon: const Icon(Icons.upload_file_rounded),
-                  label: const Text('نزّلته ← ارفع الملف'),
+                  label: const Text('نزّلته ← ارفع الملفات (تكدر تختار أكثر من ملف)'),
                 ),
               ),
             ]),
