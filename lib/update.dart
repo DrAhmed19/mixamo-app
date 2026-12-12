@@ -18,7 +18,7 @@ class Updater {
   static Future<int> currentBuild() async => int.tryParse((await PackageInfo.fromPlatform()).buildNumber) ?? 0;
   static Future<String> currentVersion() async {
     final p = await PackageInfo.fromPlatform();
-    return '${p.version} (${p.buildNumber})';
+    return p.version;
   }
 
   static Future<Release?> latest() async {

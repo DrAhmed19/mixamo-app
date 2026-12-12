@@ -54,10 +54,12 @@ jobs:
       - name: Release notes
         run: |
           git log -1 --pretty=%B | grep -v -E 'Co-Authored|Claude-Session' > notes.md
+      - name: Version code
+        run: echo "VC=$((2000 + ${{ github.run_number }}))" >> $GITHUB_ENV
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
+          tag_name: v1.0.${{ env.VC }}
           name: الإصدار ${{ github.run_number }}
           body_path: notes.md
           files: |

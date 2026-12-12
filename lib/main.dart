@@ -54,7 +54,7 @@ class Home extends StatefulWidget {
   State<Home> createState() => _HomeState();
 }
 
-class _HomeState extends State<Home> {
+class _HomeState extends State<Home> with WidgetsBindingObserver {
   int tab = 0;
   late final WebViewController web;
   SharedPreferences? prefs;
@@ -86,6 +86,7 @@ class _HomeState extends State<Home> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     web = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(C.bg)
@@ -107,6 +108,16 @@ class _HomeState extends State<Home> {
     Future.delayed(const Duration(seconds: 3), () {
       if (mounted) Updater.check(context);
     });
+  }
+
+  DateTime _lastCheck = DateTime.now();
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && DateTime.now().difference(_lastCheck).inMinutes >= 2) {
+      _lastCheck = DateTime.now();
+      Updater.check(context);
+      runQueue(auto: true);
+    }
   }
 
   void say(String s) => setState(() => log.insert(0, s));
