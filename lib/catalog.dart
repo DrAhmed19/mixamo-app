@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'browser.dart';
 import 'api.dart';
 import 'theme.dart';
 
@@ -117,7 +117,9 @@ class CatalogPageState extends State<CatalogPage> {
       await addToQueue(it, status: 'uploaded', file: '${it['dest'] ?? it['id']}/ (${files.length} ملف)');
       toast('انرفع ✅ Claude يرتبه بالمكتبة');
     } catch (e) {
-      toast('فشل الرفع: $e');
+      if (mounted) {
+        showDialog(context: context, builder: (_) => AlertDialog(title: const Text('فشل الرفع'), content: SelectableText('$e')));
+      }
     }
     setState(() => uploading.remove('${it['id']}'));
   }
@@ -155,9 +157,14 @@ class CatalogPageState extends State<CatalogPage> {
                   )),
               const SizedBox(height: 8),
               GradButton(
-                label: 'افتح صفحة التنزيل',
-                icon: Icons.open_in_new_rounded,
-                onTap: () => launchUrl(Uri.parse('${it['url']}'), mode: LaunchMode.externalApplication),
+                label: 'افتح الموقع داخل التطبيق',
+                icon: Icons.travel_explore_rounded,
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => Directionality(textDirection: TextDirection.rtl, child: BrowserPage(item: it, gh: widget.gh, onDone: (n) async {
+                    await addToQueue(it, status: 'uploaded', file: '${it['dest'] ?? it['id']}/ ($n ملف)');
+                  }))));
+                },
               ),
               const SizedBox(height: 10),
               SizedBox(

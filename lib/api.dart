@@ -138,7 +138,13 @@ class GitHub {
   Future<String?> put(String path, Uint8List bytes, String msg, {String? sha, String? branch}) async {
     final body = {'message': msg, 'content': base64.encode(bytes), if (sha != null) 'sha': sha, if (branch != null) 'branch': branch};
     final r = await http.put(Uri.parse(_url(path)), headers: _h, body: jsonEncode(body));
-    if (r.statusCode >= 400) throw 'GitHub رفع ${r.statusCode}';
+    if (r.statusCode >= 400) {
+      var msg = '';
+      try {
+        msg = '${jsonDecode(r.body)['message']}';
+      } catch (_) {}
+      throw 'GitHub رفع ${r.statusCode}: $msg';
+    }
     return '${jsonDecode(r.body)['content']?['sha']}';
   }
 
@@ -151,14 +157,14 @@ class GitHub {
     if (m.statusCode >= 400) throw 'GitHub ${m.statusCode}';
     final sha = jsonDecode(m.body)['object']['sha'];
     final c = await http.post(Uri.parse('$base/refs'), headers: _h, body: jsonEncode({'ref': 'refs/heads/$branch', 'sha': sha}));
-    if (c.statusCode >= 400 && c.statusCode != 422) throw 'GitHub فرع ${c.statusCode}';
+    if (c.statusCode >= 400 && c.statusCode != 422) throw 'GitHub فرع ${c.statusCode}: ${c.body.length > 200 ? c.body.substring(0, 200) : c.body}';
   }
 
   /// Uploads a (possibly huge) stream to the `inbox` branch as parts of ~24MB:
   /// `<dir>/<name>.part001`, `.part002`, … Returns number of parts.
   Future<int> putStream(String dir, String name, Stream<List<int>> data, {void Function(int sentBytes)? onProgress}) async {
     await ensureBranch('inbox');
-    const size = 24 * 1024 * 1024;
+    const size = 8 * 1024 * 1024;
     var buf = BytesBuilder(copy: false);
     var part = 0, sent = 0;
     Future<void> flush() async {
