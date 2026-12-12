@@ -2,28 +2,35 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
-import 'package:http/http.dart' as http;
 import 'api.dart';
+import 'theme.dart';
+import 'update.dart';
 
-void main() => runApp(const App());
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(statusBarColor: Colors.transparent, systemNavigationBarColor: C.surface));
+  runApp(const App());
+}
 
 class App extends StatelessWidget {
   const App({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
         debugShowCheckedModeBanner: false,
-        title: 'ميكسامو',
-        theme: ThemeData(colorSchemeSeed: Colors.deepOrange, useMaterial3: true, brightness: Brightness.dark),
+        title: 'مكتبة الأصول',
+        theme: appTheme(),
         builder: (c, w) => Directionality(textDirection: TextDirection.rtl, child: w!),
         home: const Home(),
       );
 }
 
 // ---------- rules ----------
-const _inPlaceWords = ['walk', 'run', 'jog', 'sprint', 'strafe', 'crawl', 'sneak', 'swim', 'creep', 'march', 'injured walk'];
+const _inPlaceWords = ['walk', 'run', 'jog', 'sprint', 'strafe', 'crawl', 'sneak', 'swim', 'creep', 'march'];
 String categoryOf(String n) {
   final s = n.toLowerCase();
   bool has(List<String> w) => w.any(s.contains);
@@ -53,34 +60,39 @@ class _HomeState extends State<Home> {
   SharedPreferences? prefs;
   String token = '';
   String charId = '', charName = '';
+  String version = '';
 
-  // settings
   final ghToken = TextEditingController();
   final ghOwner = TextEditingController(text: 'DrAhmed19');
   final ghRepo = TextEditingController(text: 'mixamo-library');
   bool savePhone = true;
 
-  // search
   final game = TextEditingController(text: 'ironstorm');
   final query = TextEditingController();
   final folder = TextEditingController();
   List<Anim> results = [];
   final Set<String> picked = {};
   bool skin = false;
-  int inPlaceMode = 0; // 0 auto, 1 always, 2 never
+  int inPlaceMode = 0;
   bool busy = false;
   bool stop = false;
   final List<String> log = [];
   double progress = 0;
+
+  List<dynamic> queue = [];
+  bool qBusy = false;
+  final List<String> qLog = [];
 
   @override
   void initState() {
     super.initState();
     web = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(C.bg)
       ..setNavigationDelegate(NavigationDelegate(onPageFinished: (_) => grabToken(silent: true)))
       ..setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')
       ..loadRequest(Uri.parse('https://www.mixamo.com/'));
+    Updater.currentVersion().then((v) => setState(() => version = v));
     SharedPreferences.getInstance().then((p) {
       prefs = p;
       setState(() {
@@ -92,13 +104,18 @@ class _HomeState extends State<Home> {
       });
       Future.delayed(const Duration(seconds: 2), () => runQueue(auto: true));
     });
+    Future.delayed(const Duration(seconds: 3), () {
+      if (mounted) Updater.check(context);
+    });
   }
 
-  void say(String s) {
-    setState(() => log.insert(0, s));
+  void say(String s) => setState(() => log.insert(0, s));
+  void toast(String s) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s)));
   }
 
-  void toast(String s) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s)));
+  GitHub get gh => GitHub(ghToken.text.trim(), ghOwner.text.trim(), ghRepo.text.trim());
 
   Future<void> shareToken() async {
     if (!gh.ok || token.isEmpty) return;
@@ -120,8 +137,7 @@ class _HomeState extends State<Home> {
       var t = r.toString();
       if (t.startsWith('"')) t = jsonDecode(t) as String;
       if (t.isEmpty || t == 'null') {
-        if (silent) return false;
-        toast('ما لكيت تسجيل دخول — سجّل دخول بميكسامو أول');
+        if (!silent) toast('سجّل دخول بميكسامو أول');
         return false;
       }
       token = t;
@@ -130,7 +146,7 @@ class _HomeState extends State<Home> {
         charId = c[0];
         charName = c[1];
       });
-      if (!silent) toast('تم ✅ الشخصية: $charName');
+      if (!silent) toast('تم الدخول ✅ الشخصية: $charName');
       shareToken();
       return true;
     } catch (e) {
@@ -140,6 +156,7 @@ class _HomeState extends State<Home> {
   }
 
   Future<void> doSearch() async {
+    FocusScope.of(context).unfocus();
     if (token.isEmpty && !await grabToken()) return;
     if (query.text.trim().isEmpty) return;
     setState(() => busy = true);
@@ -151,14 +168,12 @@ class _HomeState extends State<Home> {
           ..clear()
           ..addAll(r.map((e) => e.id));
       });
-      toast('${r.length} حركة');
+      toast('لكيت ${r.length} حركة');
     } catch (e) {
       toast('$e');
     }
     setState(() => busy = false);
   }
-
-  GitHub get gh => GitHub(ghToken.text.trim(), ghOwner.text.trim(), ghRepo.text.trim());
 
   Future<File?> _localFile(String rel) async {
     Directory base;
@@ -188,7 +203,6 @@ class _HomeState extends State<Home> {
     final mx = Mixamo(token);
     final g = safe(game.text.isEmpty ? 'general' : game.text);
 
-    // manifest
     Map<String, dynamic> manifest = {'files': {}};
     String? mSha;
     try {
@@ -230,8 +244,7 @@ class _HomeState extends State<Home> {
         Uint8List bytes = Uint8List(0);
         for (var attempt = 0; attempt < 2; attempt++) {
           try {
-            r = await mx.export(
-                animId: a.id, name: a.name, characterId: charId, skin: useSkin, wantInPlace: characterMode ? false : wantIp);
+            r = await mx.export(animId: a.id, name: a.name, characterId: charId, skin: useSkin, wantInPlace: characterMode ? false : wantIp);
             bytes = r['bytes'] as Uint8List;
             final head = String.fromCharCodes(bytes.take(18));
             if (head != 'Kaydara FBX Binary' || bytes.length < 10000) throw 'ملف تالف';
@@ -261,11 +274,8 @@ class _HomeState extends State<Home> {
           'category': cat,
           'date': DateTime.now().toIso8601String(),
         };
-        // save manifest each time (resumable)
         final mb = Uint8List.fromList(utf8.encode(const JsonEncoder.withIndent('  ').convert(manifest)));
-        if (gh.ok) {
-          mSha = await gh.put('manifest.json', mb, 'update manifest', sha: mSha);
-        }
+        if (gh.ok) mSha = await gh.put('manifest.json', mb, 'update manifest', sha: mSha);
         await prefs?.setString('manifest', utf8.decode(mb));
         say('✅ $rel');
       } catch (e) {
@@ -291,128 +301,60 @@ class _HomeState extends State<Home> {
     }
   }
 
-  // ---------- UI ----------
-  @override
-  Widget build(BuildContext context) {
-    final pages = [loginPage(), searchPage(), queuePage(), settingsPage()];
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(charName.isEmpty ? 'ميكسامو' : 'ميكسامو • $charName'),
-        actions: [if (tab == 0) IconButton(icon: const Icon(Icons.refresh), onPressed: () => web.reload())],
-      ),
-      body: IndexedStack(index: tab, children: pages),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: tab,
-        onDestinationSelected: (i) => setState(() => tab = i),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.login), label: 'الدخول'),
-          NavigationDestination(icon: Icon(Icons.download), label: 'التنزيل'),
-          NavigationDestination(icon: Icon(Icons.inbox), label: 'الطلبات'),
-          NavigationDestination(icon: Icon(Icons.settings), label: 'الإعدادات'),
-        ],
-      ),
-    );
+  Future<void> saveDebug(String name, String body) async {
+    try {
+      final b = Uint8List.fromList(utf8.encode(body.length > 400000 ? body.substring(0, 400000) : body));
+      final old = await gh.read('_inbox/_debug/$name.html');
+      await gh.put('_inbox/_debug/$name.html', b, 'debug page', sha: old?[1]);
+    } catch (_) {}
   }
 
-  Widget loginPage() => Column(children: [
-        Expanded(child: WebViewWidget(controller: web)),
-        Padding(
-          padding: const EdgeInsets.all(8),
-          child: FilledButton.icon(
-            icon: const Icon(Icons.check),
-            label: const Text('سجّلت دخول ← ابدأ'),
-            onPressed: () async {
-              if (await grabToken()) setState(() => tab = 1);
-            },
-          ),
-        ),
-      ]);
+  Future<Map<String, Uint8List>> itchDownload(String page, String match, String dbg) async {
+    page = page.replaceAll(RegExp(r'/+$'), '');
+    final ua = {'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36'};
+    final jar = <String, String>{};
+    void keep(http.Response r) {
+      final c = r.headers['set-cookie'];
+      if (c == null) return;
+      for (final m in RegExp(r'(?:^|,\s*)([A-Za-z0-9_]+)=([^;,]*)').allMatches(c)) {
+        final k = m.group(1)!;
+        if (['expires', 'path', 'domain', 'max-age', 'samesite'].contains(k.toLowerCase())) continue;
+        jar[k] = m.group(2)!;
+      }
+    }
 
-  Widget searchPage() {
-    final sel = results.where((e) => picked.contains(e.id)).toList();
-    return Column(children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
-        child: Row(children: [
-          Expanded(child: TextField(controller: game, decoration: const InputDecoration(labelText: 'اللعبة (مجلد)', isDense: true))),
-          const SizedBox(width: 8),
-          Expanded(child: TextField(controller: folder, decoration: const InputDecoration(labelText: 'مجلد يدوي (اختياري)', isDense: true))),
-        ]),
-      ),
-      Padding(
-        padding: const EdgeInsets.all(10),
-        child: Row(children: [
-          Expanded(
-              child: TextField(
-                  controller: query,
-                  textDirection: TextDirection.ltr,
-                  onSubmitted: (_) => doSearch(),
-                  decoration: const InputDecoration(labelText: 'ابحث (مثلاً sword, walk)', isDense: true))),
-          IconButton.filled(onPressed: busy ? null : doSearch, icon: const Icon(Icons.search)),
-        ]),
-      ),
-      Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-        FilterChip(label: const Text('With Skin'), selected: skin, onSelected: (v) => setState(() => skin = v)),
-        DropdownButton<int>(
-          value: inPlaceMode,
-          items: const [
-            DropdownMenuItem(value: 0, child: Text('In Place: تلقائي')),
-            DropdownMenuItem(value: 1, child: Text('In Place: دائماً')),
-            DropdownMenuItem(value: 2, child: Text('In Place: أبداً')),
-          ],
-          onChanged: (v) => setState(() => inPlaceMode = v!),
-        ),
-        TextButton(
-            onPressed: () => setState(() => picked.length == results.length
-                ? picked.clear()
-                : picked.addAll(results.map((e) => e.id))),
-            child: Text(picked.length == results.length && results.isNotEmpty ? 'إلغاء الكل' : 'اختر الكل')),
-        OutlinedButton.icon(
-            onPressed: busy ? null : downloadCharacter,
-            icon: const Icon(Icons.person),
-            label: const Text('نزّل الشخصية')),
-      ]),
-      if (busy) LinearProgressIndicator(value: progress == 0 ? null : progress),
-      Expanded(
-        flex: 3,
-        child: ListView.builder(
-          itemCount: results.length,
-          itemBuilder: (c, i) {
-            final a = results[i];
-            final ip = inPlaceMode == 1 || (inPlaceMode == 0 && autoInPlace(a.name));
-            return CheckboxListTile(
-              dense: true,
-              value: picked.contains(a.id),
-              onChanged: (v) => setState(() => v! ? picked.add(a.id) : picked.remove(a.id)),
-              title: Text(a.name, textDirection: TextDirection.ltr, textAlign: TextAlign.right),
-              subtitle: Text('${folder.text.trim().isEmpty ? categoryOf(a.name) : folder.text}${ip ? ' • In Place' : ''}'),
-            );
-          },
-        ),
-      ),
-      Padding(
-        padding: const EdgeInsets.all(8),
-        child: busy
-            ? FilledButton.tonalIcon(onPressed: () => setState(() => stop = true), icon: const Icon(Icons.stop), label: const Text('إيقاف'))
-            : FilledButton.icon(
-                onPressed: sel.isEmpty ? null : () => run(sel, forceFolder: folder.text),
-                icon: const Icon(Icons.download),
-                label: Text('نزّل ${sel.length} حركة')),
-      ),
-      Expanded(
-        flex: 2,
-        child: Container(
-          color: Colors.black26,
-          child: ListView(padding: const EdgeInsets.all(8), children: log.map((e) => Text(e, style: const TextStyle(fontSize: 12))).toList()),
-        ),
-      ),
-    ]);
+    String cookies() => jar.entries.map((e) => '${e.key}=${e.value}').join('; ');
+    var r = await http.get(Uri.parse('$page/purchase'), headers: ua);
+    keep(r);
+    final dl = RegExp(r'''href=["']([^"']+/download/[^"']+)["']''').firstMatch(r.body)?.group(1);
+    if (dl == null) {
+      await saveDebug('${dbg}_purchase', r.body);
+      throw 'itch: ما لكيت رابط التنزيل المجاني (انرفعت الصفحة للفحص)';
+    }
+    final dlUrl = Uri.parse(page).resolve(dl.replaceAll('&amp;', '&'));
+    r = await http.get(dlUrl, headers: {...ua, 'Cookie': cookies()});
+    keep(r);
+    final csrf = RegExp(r'''name=["']csrf_token["'] value=["']([^"']+)["']''').firstMatch(r.body)?.group(1) ?? '';
+    final key = dlUrl.pathSegments.last;
+    final ups = RegExp(r'data-upload_id="(\d+)"[\s\S]*?class="upload_name"[\s\S]*?title="([^"]+)"').allMatches(r.body).toList();
+    if (ups.isEmpty) {
+      await saveDebug('${dbg}_download', r.body);
+      throw 'itch: ما لكيت ملفات (انرفعت الصفحة للفحص)';
+    }
+    final out = <String, Uint8List>{};
+    for (final u in ups) {
+      final id = u.group(1)!, name = u.group(2)!;
+      if (match.isNotEmpty && !name.toLowerCase().contains(match.toLowerCase())) continue;
+      final pr = await http.post(Uri.parse('$page/file/$id?source=game_download&key=$key'),
+          headers: {...ua, 'Cookie': cookies(), 'X-Requested-With': 'XMLHttpRequest'}, body: {'csrf_token': csrf});
+      if (pr.statusCode >= 400) continue;
+      final link = (jsonDecode(pr.body) as Map)['url'];
+      if (link == null) continue;
+      final f = await http.get(Uri.parse('$link'), headers: ua);
+      if (f.statusCode < 400) out[name] = f.bodyBytes;
+    }
+    return out;
   }
-
-  // ---------- queue: files Claude can't reach, downloaded from the phone ----------
-  List<dynamic> queue = [];
-  bool qBusy = false;
-  final List<String> qLog = [];
 
   Future<void> runQueue({bool auto = false}) async {
     if (!gh.ok || qBusy) return;
@@ -427,52 +369,54 @@ class _HomeState extends State<Home> {
       String? sha = q[1];
       queue = (data['items'] as List?) ?? [];
       setState(() {});
+      Future<void> saveQ() async {
+        sha = await gh.put('_queue/queue.json', Uint8List.fromList(utf8.encode(const JsonEncoder.withIndent('  ').convert(data))), 'queue update', sha: sha);
+      }
+
       for (final it in queue) {
         if (it['status'] != 'pending') continue;
-        setState(() => qLog.insert(0, '⬇️ ${it['name'] ?? it['url']}'));
+        final dbg = 'item${it['id']}';
+        setState(() {
+          it['status'] = 'working';
+          qLog.insert(0, '⬇️ ${it['name'] ?? it['url']}');
+        });
         try {
           var url = '${it['url']}';
+          final got = <String, Uint8List>{};
           if (url.contains('.itch.io/')) {
-            final got = await itchDownload(url, '${it['match'] ?? ''}');
-            for (final f in got.entries) {
-              if (f.value.length > 90 * 1024 * 1024) throw 'الملف أكبر من 90MB';
-              await gh.put('_inbox/${it['dest']}/${f.key}', f.value, 'inbox: ${f.key}');
-              setState(() => qLog.insert(0, '✅ ${f.key}'));
-            }
+            got.addAll(await itchDownload(url, '${it['match'] ?? ''}', dbg));
             if (got.isEmpty) throw 'ما لكيت ملفات مجانية';
-            it['status'] = 'done';
-            it['file'] = '_inbox/${it['dest']}/';
-            sha = await gh.put('_queue/queue.json',
-                Uint8List.fromList(utf8.encode(const JsonEncoder.withIndent('  ').convert(data))), 'queue update', sha: sha);
-            setState(() {});
-            continue;
-          }
-          var r = await http.get(Uri.parse(url), headers: {'User-Agent': 'Mozilla/5.0 (Linux; Android 14) Chrome/131 Mobile'});
-          final ct = r.headers['content-type'] ?? '';
-          if (r.statusCode >= 400) throw 'HTTP ${r.statusCode}';
-          if (ct.contains('text/html')) {
-            // page: take the first downloadable file link in it
-            final m = RegExp(r'href="([^"]+\.(?:zip|glb|fbx|ogg|wav|mp3|png|ttf))"', caseSensitive: false).firstMatch(r.body);
-            if (m == null) throw 'الصفحة ما بيها ملف مباشر';
-            url = Uri.parse(url).resolve(m.group(1)!.replaceAll('&amp;', '&')).toString();
-            r = await http.get(Uri.parse(url), headers: {'User-Agent': 'Mozilla/5.0'});
+          } else {
+            final ua = {'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36'};
+            var r = await http.get(Uri.parse(url), headers: ua);
+            if ((r.headers['content-type'] ?? '').contains('text/html')) {
+              final m = RegExp(r'''href=["']([^"']+\.(?:zip|glb|fbx|ogg|wav|mp3|png|ttf)(?:\?[^"']*)?)["']''', caseSensitive: false).firstMatch(r.body);
+              if (m == null) {
+                await saveDebug(dbg, r.body);
+                throw 'الصفحة ما بيها ملف مباشر (انرفعت للفحص)';
+              }
+              url = Uri.parse(url).resolve(m.group(1)!.replaceAll('&amp;', '&')).toString();
+              r = await http.get(Uri.parse(url), headers: ua);
+            }
             if (r.statusCode >= 400) throw 'HTTP ${r.statusCode}';
+            var fname = Uri.decodeComponent(Uri.parse(url).pathSegments.last);
+            if (fname.isEmpty) fname = 'file.bin';
+            got[fname] = r.bodyBytes;
           }
-          final bytes = r.bodyBytes;
-          if (bytes.length > 90 * 1024 * 1024) throw 'الملف أكبر من 90MB';
-          var fname = Uri.decodeComponent(Uri.parse(url).pathSegments.last);
-          if (fname.isEmpty) fname = 'file.bin';
-          await gh.put('_inbox/${it['dest']}/$fname', Uint8List.fromList(bytes), 'inbox: $fname');
+          for (final f in got.entries) {
+            if (f.value.length > 90 * 1024 * 1024) throw 'الملف أكبر من 90MB';
+            await gh.put('_inbox/${it['dest']}/${f.key}', f.value, 'inbox: ${f.key}');
+            setState(() => qLog.insert(0, '✅ ${f.key}'));
+          }
           it['status'] = 'done';
-          it['file'] = '_inbox/${it['dest']}/$fname';
-          setState(() => qLog.insert(0, '✅ $fname'));
+          it.remove('error');
+          it['file'] = '_inbox/${it['dest']}/';
         } catch (e) {
           it['status'] = 'failed';
           it['error'] = '$e';
           setState(() => qLog.insert(0, '❌ ${it['name'] ?? ''}: $e'));
         }
-        sha = await gh.put('_queue/queue.json',
-            Uint8List.fromList(utf8.encode(const JsonEncoder.withIndent('  ').convert(data))), 'queue update', sha: sha);
+        await saveQ();
         setState(() {});
       }
     } catch (e) {
@@ -481,103 +425,331 @@ class _HomeState extends State<Home> {
     setState(() => qBusy = false);
   }
 
-  /// itch.io free ("name your price") downloads: purchase page -> download page -> file links
-  Future<Map<String, Uint8List>> itchDownload(String page, String match) async {
-    page = page.replaceAll(RegExp(r'/+$'), '');
-    final ua = {'User-Agent': 'Mozilla/5.0 (Linux; Android 14) Chrome/131 Mobile'};
-    String cookies = '';
-    void keep(http.Response r) {
-      final c = r.headers['set-cookie'];
-      if (c != null) {
-        final parts = RegExp(r'(?:^|,\s*)([A-Za-z0-9_]+=[^;,]*)').allMatches(c).map((m) => m.group(1)!).where((x) => !x.startsWith('expires') && !x.startsWith('path') && !x.startsWith('domain'));
-        cookies = [cookies, ...parts].where((x) => x.isNotEmpty).join('; ');
-      }
-    }
-    var r = await http.get(Uri.parse('$page/purchase'), headers: ua);
-    keep(r);
-    final dl = RegExp(r'href="([^"]+/download/[^"]+)"').firstMatch(r.body)?.group(1);
-    if (dl == null) throw 'itch: ما لكيت رابط التنزيل المجاني';
-    r = await http.get(Uri.parse(dl.replaceAll('&amp;', '&')), headers: {...ua, 'Cookie': cookies});
-    keep(r);
-    final csrf = RegExp(r'name="csrf_token" value="([^"]+)"').firstMatch(r.body)?.group(1) ?? '';
-    final key = Uri.parse(dl).pathSegments.last;
-    final ups = RegExp(r'data-upload_id="(\d+)"[\s\S]*?class="upload_name"[\s\S]*?title="([^"]+)"').allMatches(r.body);
-    final out = <String, Uint8List>{};
-    for (final u in ups) {
-      final id = u.group(1)!, name = u.group(2)!;
-      if (match.isNotEmpty && !name.toLowerCase().contains(match.toLowerCase())) continue;
-      final pr = await http.post(Uri.parse('$page/file/$id?source=game_download&key=$key'),
-          headers: {...ua, 'Cookie': cookies, 'X-Requested-With': 'XMLHttpRequest'}, body: {'csrf_token': csrf});
-      if (pr.statusCode >= 400) continue;
-      final link = (jsonDecode(pr.body) as Map)['url'];
-      if (link == null) continue;
-      final f = await http.get(Uri.parse('$link'), headers: ua);
-      if (f.statusCode < 400) out[name] = f.bodyBytes;
-    }
-    return out;
+  // ---------- UI ----------
+  @override
+  Widget build(BuildContext context) {
+    final pages = [loginPage(), searchPage(), queuePage(), settingsPage()];
+    return Scaffold(
+      body: SafeArea(
+        child: Column(children: [
+          header(),
+          Expanded(child: IndexedStack(index: tab, children: pages)),
+        ]),
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: tab,
+        height: 70,
+        onDestinationSelected: (i) => setState(() => tab = i),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.person_outline_rounded), selectedIcon: Icon(Icons.person_rounded), label: 'الحساب'),
+          NavigationDestination(icon: Icon(Icons.motion_photos_on_outlined), selectedIcon: Icon(Icons.motion_photos_on_rounded), label: 'الحركات'),
+          NavigationDestination(icon: Icon(Icons.inbox_outlined), selectedIcon: Icon(Icons.inbox_rounded), label: 'الطلبات'),
+          NavigationDestination(icon: Icon(Icons.tune_rounded), label: 'الإعدادات'),
+        ],
+      ),
+    );
   }
 
-  Widget queuePage() => Column(children: [
+  Widget header() => Container(
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
+        decoration: const BoxDecoration(color: C.surface, border: Border(bottom: BorderSide(color: C.line))),
+        child: Row(children: [
+          Container(
+            width: 40, height: 40,
+            decoration: BoxDecoration(gradient: C.grad, borderRadius: BorderRadius.circular(12)),
+            child: const Icon(Icons.view_in_ar_rounded, color: Colors.white, size: 22),
+          ),
+          const SizedBox(width: 12),
+          const Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('مكتبة الأصول', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+              Text('ميكسامو • GitHub • Claude', style: TextStyle(fontSize: 12, color: C.sub)),
+            ]),
+          ),
+          charName.isEmpty ? const Pill('غير مسجّل', color: C.amber, icon: Icons.circle) : Pill(charName, color: C.green, icon: Icons.circle),
+        ]),
+      );
+
+  Widget loginPage() => Column(children: [
+        Expanded(
+          child: Container(
+            margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(borderRadius: BorderRadius.circular(20), border: Border.all(color: C.line)),
+            child: WebViewWidget(controller: web),
+          ),
+        ),
         Padding(
           padding: const EdgeInsets.all(12),
-          child: Text('ملفات Claude ما يكدر يوصلها من سيرفره، التطبيق ينزّلها من نتك ويرفعها للمستودع. تشتغل وحدها كل ما تفتح التطبيق.',
-              style: const TextStyle(fontSize: 13, color: Colors.white70)),
+          child: Row(children: [
+            Expanded(
+              child: GradButton(
+                label: charName.isEmpty ? 'سجّلت دخول ← ابدأ' : 'متصل كـ $charName ← الحركات',
+                icon: Icons.check_circle_rounded,
+                onTap: () async {
+                  if (charName.isNotEmpty || await grabToken()) setState(() => tab = 1);
+                },
+              ),
+            ),
+            const SizedBox(width: 10),
+            IconButton.filledTonal(onPressed: () => web.reload(), icon: const Icon(Icons.refresh_rounded)),
+          ]),
         ),
-        FilledButton.icon(
-            onPressed: qBusy ? null : () => runQueue(),
-            icon: const Icon(Icons.sync),
-            label: Text(qBusy ? 'جاري التنزيل…' : 'نزّل الطلبات الآن')),
-        if (qBusy) const LinearProgressIndicator(),
-        Expanded(
-          child: ListView(
-              children: queue
-                  .map<Widget>((it) => ListTile(
-                        dense: true,
-                        leading: Icon(it['status'] == 'done'
-                            ? Icons.check_circle
-                            : it['status'] == 'failed'
-                                ? Icons.error
-                                : Icons.schedule),
-                        title: Text('${it['name'] ?? it['url']}'),
-                        subtitle: Text('${it['dest']}${it['error'] != null ? ' • ${it['error']}' : ''}'),
-                      ))
-                  .toList()),
-        ),
-        SizedBox(
-            height: 110,
-            child: Container(
-                color: Colors.black26,
-                child: ListView(padding: const EdgeInsets.all(8), children: qLog.map((e) => Text(e, style: const TextStyle(fontSize: 12))).toList()))),
       ]);
 
-  Widget settingsPage() => ListView(padding: const EdgeInsets.all(16), children: [
-        const Text('الحفظ بـ GitHub (حتى Claude يوصل الملفات)', style: TextStyle(fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
-        TextField(controller: ghToken, obscureText: true, decoration: const InputDecoration(labelText: 'GitHub Token')),
-        TextField(controller: ghOwner, decoration: const InputDecoration(labelText: 'الحساب')),
-        TextField(controller: ghRepo, decoration: const InputDecoration(labelText: 'المستودع')),
-        SwitchListTile(
-            title: const Text('احفظ نسخة بالموبايل (Download/Mixamo)'),
-            value: savePhone,
-            onChanged: (v) => setState(() => savePhone = v)),
-        const SizedBox(height: 12),
-        FilledButton(
-          onPressed: () async {
-            await prefs?.setString('ghToken', ghToken.text.trim());
-            await prefs?.setString('ghOwner', ghOwner.text.trim());
-            await prefs?.setString('ghRepo', ghRepo.text.trim());
-            await prefs?.setBool('savePhone', savePhone);
-            try {
-              if (gh.ok) await gh.read('manifest.json');
-              toast('انحفظ ✅');
-            } catch (e) {
-              toast('$e');
-            }
-          },
-          child: const Text('حفظ وفحص'),
+  Widget searchPage() {
+    final sel = results.where((e) => picked.contains(e.id)).toList();
+    return CustomScrollView(slivers: [
+      SliverToBoxAdapter(
+        child: GlassCard(
+          margin: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+          child: Column(children: [
+            Row(children: [
+              Expanded(child: TextField(controller: game, decoration: const InputDecoration(labelText: 'اللعبة', prefixIcon: Icon(Icons.sports_esports_rounded)))),
+              const SizedBox(width: 10),
+              Expanded(child: TextField(controller: folder, decoration: const InputDecoration(labelText: 'مجلد يدوي', prefixIcon: Icon(Icons.folder_rounded)))),
+            ]),
+            const SizedBox(height: 10),
+            TextField(
+              controller: query,
+              textDirection: TextDirection.ltr,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => doSearch(),
+              decoration: InputDecoration(
+                hintText: 'ابحث: sword, rifle walk, death…',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: busy && results.isEmpty
+                    ? const Padding(padding: EdgeInsets.all(12), child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)))
+                    : IconButton(icon: const Icon(Icons.arrow_back_rounded, color: C.cyan), onPressed: busy ? null : doSearch),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              FilterChip(label: const Text('With Skin'), selected: skin, onSelected: (v) => setState(() => skin = v), selectedColor: C.violet.withValues(alpha: 0.3)),
+              SegmentedButton<int>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                segments: const [
+                  ButtonSegment(value: 0, label: Text('In Place تلقائي')),
+                  ButtonSegment(value: 1, label: Text('دائماً')),
+                  ButtonSegment(value: 2, label: Text('أبداً')),
+                ],
+                selected: {inPlaceMode},
+                onSelectionChanged: (s) => setState(() => inPlaceMode = s.first),
+              ),
+              ActionChip(avatar: const Icon(Icons.accessibility_new_rounded, size: 18), label: const Text('نزّل الشخصية'), onPressed: busy ? null : downloadCharacter),
+            ]),
+          ]),
         ),
-        const SizedBox(height: 20),
-        const Text('الإعدادات الثابتة: FBX Binary • 30 FPS • بدون Keyframe Reduction • نفس الشخصية لكل الحركات',
-            style: TextStyle(fontSize: 12, color: Colors.white70)),
+      ),
+      if (results.isNotEmpty)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 12, 4),
+            child: Row(children: [
+              Text('${results.length} نتيجة • مختار ${sel.length}', style: const TextStyle(color: C.sub)),
+              const Spacer(),
+              TextButton(
+                onPressed: () => setState(() => picked.length == results.length ? picked.clear() : picked.addAll(results.map((e) => e.id))),
+                child: Text(picked.length == results.length ? 'إلغاء الكل' : 'اختر الكل'),
+              ),
+            ]),
+          ),
+        ),
+      SliverList.builder(
+        itemCount: results.length,
+        itemBuilder: (c, i) {
+          final a = results[i];
+          final on = picked.contains(a.id);
+          final ip = inPlaceMode == 1 || (inPlaceMode == 0 && autoInPlace(a.name));
+          return GestureDetector(
+            onTap: () => setState(() => on ? picked.remove(a.id) : picked.add(a.id)),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: on ? C.violet.withValues(alpha: 0.12) : C.card,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: on ? C.violet.withValues(alpha: 0.6) : C.line),
+              ),
+              child: Row(children: [
+                Icon(on ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded, color: on ? C.violet : C.sub),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(a.desc.isNotEmpty ? a.desc : a.name, textDirection: TextDirection.ltr, style: const TextStyle(fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 6),
+                    Wrap(spacing: 6, children: [
+                      Pill(folder.text.trim().isEmpty ? categoryOf(a.name) : folder.text.trim(), color: C.cyan),
+                      if (ip) const Pill('In Place', color: C.green),
+                    ]),
+                  ]),
+                ),
+              ]),
+            ),
+          );
+        },
+      ),
+      if (results.isEmpty && log.isEmpty)
+        const SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.all(40),
+            child: Column(children: [
+              Icon(Icons.motion_photos_on_rounded, size: 56, color: C.line),
+              SizedBox(height: 10),
+              Text('ابحث عن حركة حتى تطلع النتائج هنا', style: TextStyle(color: C.sub)),
+            ]),
+          ),
+        ),
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: Column(children: [
+            if (busy && progress > 0) ...[
+              ClipRRect(borderRadius: BorderRadius.circular(99), child: LinearProgressIndicator(value: progress, minHeight: 8, backgroundColor: C.line, color: C.cyan)),
+              const SizedBox(height: 10),
+            ],
+            busy && progress > 0
+                ? OutlinedButton.icon(onPressed: () => setState(() => stop = true), icon: const Icon(Icons.stop_rounded), label: const Text('إيقاف'))
+                : GradButton(label: 'نزّل ${sel.length} حركة', icon: Icons.download_rounded, onTap: sel.isEmpty ? null : () => run(sel, forceFolder: folder.text)),
+          ]),
+        ),
+      ),
+      if (log.isNotEmpty) SliverToBoxAdapter(child: logBox(log)),
+      const SliverToBoxAdapter(child: SizedBox(height: 20)),
+    ]);
+  }
+
+  Widget logBox(List<String> lines) => GlassCard(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Row(children: [Icon(Icons.receipt_long_rounded, size: 18, color: C.sub), SizedBox(width: 6), Text('السجل', style: TextStyle(color: C.sub, fontWeight: FontWeight.w700))]),
+          const SizedBox(height: 8),
+          ...lines.take(60).map((e) => Padding(padding: const EdgeInsets.only(bottom: 4), child: Text(e, style: const TextStyle(fontSize: 12.5, height: 1.3)))),
+        ]),
+      );
+
+  Widget queuePage() {
+    final counts = {for (final s in ['pending', 'done', 'moved', 'failed']) s: queue.where((i) => i['status'] == s).length};
+    return ListView(children: [
+      const SectionTitle('الطلبات', sub: 'ملفات Claude ما يوصلها من سيرفره. التطبيق ينزّلها من نتك ويرفعها للمستودع، وتشتغل وحدها كل ما تفتح التطبيق.'),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(children: [
+          stat('بالانتظار', counts['pending']!, C.amber),
+          stat('نزلت', counts['done']! + counts['moved']!, C.green),
+          stat('فشلت', counts['failed']!, C.red),
+        ]),
+      ),
+      Padding(
+        padding: const EdgeInsets.all(16),
+        child: GradButton(label: qBusy ? 'جاري التنزيل…' : 'نزّل الطلبات الآن', icon: Icons.sync_rounded, busy: qBusy, onTap: () => runQueue()),
+      ),
+      ...queue.map<Widget>((it) {
+        final st = '${it['status']}';
+        final col = st == 'done' || st == 'moved' ? C.green : st == 'failed' ? C.red : st == 'working' ? C.cyan : C.amber;
+        final label = {'done': 'نزل', 'moved': 'بالمكتبة', 'failed': 'فشل', 'working': 'يشتغل', 'pending': 'بالانتظار'}[st] ?? st;
+        return GlassCard(
+          padding: const EdgeInsets.all(14),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Container(
+              width: 40, height: 40,
+              decoration: BoxDecoration(color: col.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(12)),
+              child: Icon(st == 'failed' ? Icons.error_outline_rounded : st == 'pending' ? Icons.schedule_rounded : Icons.check_rounded, color: col),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('${it['name'] ?? it['url']}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 4),
+                Text('${it['dest']}', textDirection: TextDirection.ltr, style: const TextStyle(color: C.sub, fontSize: 12)),
+                if (it['error'] != null) Padding(padding: const EdgeInsets.only(top: 4), child: Text('${it['error']}', style: const TextStyle(color: C.red, fontSize: 12.5))),
+                if (it['note'] != null) Padding(padding: const EdgeInsets.only(top: 4), child: Text('${it['note']}', style: const TextStyle(color: C.sub, fontSize: 12.5))),
+              ]),
+            ),
+            Pill(label, color: col),
+          ]),
+        );
+      }),
+      if (qLog.isNotEmpty) logBox(qLog),
+      const SizedBox(height: 20),
+    ]);
+  }
+
+  Widget stat(String t, int n, Color c) => Expanded(
+        child: Container(
+          margin: const EdgeInsets.symmetric(horizontal: 4),
+          padding: const EdgeInsets.symmetric(vertical: 14),
+          decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(16), border: Border.all(color: C.line)),
+          child: Column(children: [
+            Text('$n', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: c)),
+            Text(t, style: const TextStyle(color: C.sub, fontSize: 12.5)),
+          ]),
+        ),
+      );
+
+  Widget settingsPage() => ListView(children: [
+        const SectionTitle('الإعدادات'),
+        GlassCard(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Row(children: [Icon(Icons.hub_rounded, color: C.violet), SizedBox(width: 8), Text('ربط GitHub', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16))]),
+            const SizedBox(height: 4),
+            const Text('حتى Claude يوصل الملفات', style: TextStyle(color: C.sub, fontSize: 13)),
+            const SizedBox(height: 14),
+            TextField(controller: ghToken, obscureText: true, decoration: const InputDecoration(labelText: 'GitHub Token', prefixIcon: Icon(Icons.key_rounded))),
+            const SizedBox(height: 10),
+            Row(children: [
+              Expanded(child: TextField(controller: ghOwner, decoration: const InputDecoration(labelText: 'الحساب'))),
+              const SizedBox(width: 10),
+              Expanded(child: TextField(controller: ghRepo, decoration: const InputDecoration(labelText: 'المستودع'))),
+            ]),
+            const SizedBox(height: 6),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('احفظ نسخة بالموبايل'),
+              subtitle: const Text('Download/Mixamo', style: TextStyle(color: C.sub)),
+              value: savePhone,
+              onChanged: (v) => setState(() => savePhone = v),
+            ),
+            const SizedBox(height: 6),
+            GradButton(
+              label: 'حفظ وفحص',
+              icon: Icons.verified_rounded,
+              onTap: () async {
+                await prefs?.setString('ghToken', ghToken.text.trim());
+                await prefs?.setString('ghOwner', ghOwner.text.trim());
+                await prefs?.setString('ghRepo', ghRepo.text.trim());
+                await prefs?.setBool('savePhone', savePhone);
+                try {
+                  if (gh.ok) await gh.read('manifest.json');
+                  toast('انحفظ ✅ الاتصال سليم');
+                } catch (e) {
+                  toast('$e');
+                }
+              },
+            ),
+          ]),
+        ),
+        GlassCard(
+          child: Row(children: [
+            const Icon(Icons.system_update_rounded, color: C.cyan),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('التحديثات', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                Text('الإصدار الحالي: $version', style: const TextStyle(color: C.sub, fontSize: 13)),
+              ]),
+            ),
+            FilledButton.tonal(onPressed: () => Updater.check(context, silent: false), child: const Text('تحقق')),
+          ]),
+        ),
+        const GlassCard(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [Icon(Icons.info_outline_rounded, color: C.sub), SizedBox(width: 8), Text('إعدادات التنزيل الثابتة', style: TextStyle(fontWeight: FontWeight.w700))]),
+            SizedBox(height: 8),
+            Text('FBX Binary • 30 FPS • بدون Keyframe Reduction • نفس الشخصية لكل الحركات • In Place تلقائي للمشي والركض', style: TextStyle(color: C.sub, fontSize: 13, height: 1.5)),
+          ]),
+        ),
       ]);
 }

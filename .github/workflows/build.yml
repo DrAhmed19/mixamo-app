@@ -2,6 +2,7 @@ name: Build APK
 on:
   push:
     branches: [main]
+    paths: ['lib/**', 'pubspec.yaml', 'assets/**', '.github/workflows/**']
   workflow_dispatch:
 
 permissions:
@@ -23,16 +24,39 @@ jobs:
       - name: Generate Android project
         run: |
           flutter create --platforms android --org com.drahmed --project-name mixamo_app .
-          sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
-          sed -i 's#android:label="mixamo_app"#android:label="ميكسامو"#' android/app/src/main/AndroidManifest.xml
+          python3 - <<'PY'
+          p='android/app/src/main/AndroidManifest.xml'; s=open(p).read()
+          s=s.replace('<application','<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>\n    <application',1)
+          s=s.replace('android:label="mixamo_app"','android:label="مكتبة الأصول"')
+          prov='''        <provider android:name="sk.fourq.otaupdate.OtaUpdateFileProvider" android:authorities="${applicationId}.ota_update_provider" android:exported="false" android:grantUriPermissions="true">
+                    <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/filepaths"/>
+                </provider>
+                <receiver android:name="sk.fourq.otaupdate.InstallResultReceiver" android:exported="false">
+                    <intent-filter><action android:name="${applicationId}.ACTION_INSTALL_COMPLETE"/></intent-filter>
+                </receiver>
+            </application>'''
+          s=s.replace('</application>',prov,1)
+          open(p,'w').write(s)
+          import os
+          os.makedirs('android/app/src/main/res/xml',exist_ok=True)
+          open('android/app/src/main/res/xml/filepaths.xml','w').write('<?xml version="1.0" encoding="utf-8"?>\n<paths xmlns:android="http://schemas.android.com/apk/res/android">\n  <files-path name="internal_apk_storage" path="ota_update/"/>\n  <external-path name="external" path="."/>\n  <cache-path name="cache" path="."/>\n</paths>\n')
+          PY
           printf '\nsubprojects {\n    tasks.matching { it.name.contains("lintVital") }.configureEach { enabled = false }\n}\n' >> android/build.gradle.kts
           mkdir -p ~/.android && cp debug.keystore ~/.android/debug.keystore
       - run: flutter pub get
-      - run: flutter build apk --release
+      - run: flutter build apk --release --split-per-abi --target-platform android-arm64 --build-number=${{ github.run_number }} --build-name=1.0.${{ github.run_number }}
+      - name: Rename
+        run: cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk mixamo-arm64.apk && cp mixamo-arm64.apk app-release.apk && ls -la *.apk
+      - name: Release notes
+        run: |
+          git log -1 --pretty=%B | grep -v -E 'Co-Authored|Claude-Session' > notes.md
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
-          name: ميكسامو v1.0.${{ github.run_number }}
-          files: build/app/outputs/flutter-apk/app-release.apk
+          name: الإصدار ${{ github.run_number }}
+          body_path: notes.md
+          files: |
+            mixamo-arm64.apk
+            app-release.apk
           make_latest: true

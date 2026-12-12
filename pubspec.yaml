@@ -1,5 +1,5 @@
 name: mixamo_app
-description: Bulk Mixamo animation downloader (personal tool)
+description: Asset downloader (Mixamo + queue) - personal tool
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -13,6 +13,14 @@ dependencies:
   http: ^1.2.2
   shared_preferences: ^2.3.2
   path_provider: ^2.1.4
+  package_info_plus: ">=8.0.0 <11.0.0"
+  ota_update: ">=6.0.0 <8.0.0"
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: Tajawal
+      fonts:
+        - asset: assets/fonts/Tajawal-Regular.ttf
+        - asset: assets/fonts/Tajawal-Bold.ttf
+          weight: 700
