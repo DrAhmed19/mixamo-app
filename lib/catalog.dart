@@ -98,7 +98,7 @@ class CatalogPageState extends State<CatalogPage> {
   }
 
   Future<void> uploadManual(Map it) async {
-    final res = await FilePicker.pickFiles(withReadStream: true);
+    final res = await FilePicker.platform.pickFiles(withReadStream: true);
     if (res == null || res.files.isEmpty) return;
     final f = res.files.first;
     final total = f.size;
