@@ -75,13 +75,13 @@ def main():
     mp = os.path.join(o.lib, 'manifest.json')
     man = json.load(open(mp)) if os.path.exists(mp) else {'files': {}}
     files = man.setdefault('files', {}); g = safe(o.game)
-    for aid, name, _ in items:
+    for aid, name, desc in items:
         c = 'character' if o.character else (safe(o.folder) if o.folder else cat(name))
         skin = o.skin or o.character
         key = f"{g}|{cid}|{aid}|{'s' if skin else 'n'}"
         if any(v.get('key') == key for v in files.values()): print('skip', name); continue
         n = str(len([k for k in files if k.startswith(f'{g}/{c}/')]) + 1).zfill(3)
-        rel = f'{g}/character/{safe(cname)}.fbx' if o.character else f'{g}/{c}/{n}_{safe(name)}.fbx'
+        rel = f'{g}/character/{safe(cname)}.fbx' if o.character else f'{g}/{c}/{n}_{safe(desc or name)}.fbx'
         want = False if o.character else (o.inplace == 'on' or (o.inplace == 'auto' and any(w in name.lower() for w in IP)))
         try:
             data, ip = m.export(aid, name, cid, skin, want)
